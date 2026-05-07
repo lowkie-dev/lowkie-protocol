@@ -62,6 +62,10 @@ const DEPOSIT_TARGET_TX_BYTES = parsePositiveIntegerEnv(
   "DEPOSIT_TARGET_TX_BYTES",
   1100,
 );
+const COMPUTATION_FINALIZATION_TIMEOUT_MS = parsePositiveIntegerEnv(
+  "LOWKIE_COMPUTATION_TIMEOUT_MS",
+  300_000,
+);
 
 export interface DepositedSubNote {
   noteSecret: Uint8Array;
@@ -387,7 +391,7 @@ export async function buildDepositTransactions(
   flushPendingTransaction();
   recoveryData.transactionNoteGroups = transactionNoteGroups;
 
-  writeRecoveryFile(recoveryData);
+  await writeRecoveryFile(recoveryData);
   console.log(`\n💾 Recovery file created: ${recoveryFilePath(recoveryId)}`);
 
   if (runtimeSafety.writePlaintextNoteFile) {
@@ -436,7 +440,7 @@ export async function executeSignedDeposits(
     runtimeSafety,
   } = params;
 
-  const recoveryData = loadRecoveryFile(recoveryId);
+  const recoveryData = await loadRecoveryFile(recoveryId);
   if (!recoveryData) {
     throw new Error(`Recovery file ${recoveryId} not found`);
   }
@@ -509,7 +513,7 @@ export async function executeSignedDeposits(
           for (const noteIndex of noteIndexes) {
             recoveryData.notes[noteIndex].depositSig = depositSig;
           }
-          writeRecoveryFile(recoveryData);
+          await writeRecoveryFile(recoveryData);
           console.log(`   ✅ Tx: ${depositSig}`);
         }
         break;
@@ -542,7 +546,7 @@ export async function executeSignedDeposits(
               recoveryData.notes[noteIndex].depositSig = undefined;
               delete recoveryData.notes[noteIndex].depositSig;
             }
-            writeRecoveryFile(recoveryData);
+            await writeRecoveryFile(recoveryData);
             console.warn(
               "   ⚠️ Transaction blockhash expired; refreshed and re-signed with a new blockhash.",
             );
@@ -570,7 +574,7 @@ export async function executeSignedDeposits(
             for (const noteIndex of noteIndexes) {
               recoveryData.notes[noteIndex].depositSig = existingSig;
             }
-            writeRecoveryFile(recoveryData);
+            await writeRecoveryFile(recoveryData);
             console.warn(
               "   ⚠️ Transaction was already processed on-chain; resuming from the signed transaction signature.",
             );
@@ -592,7 +596,7 @@ export async function executeSignedDeposits(
               recoveryData.notes[noteIndex].depositSig = undefined;
               delete recoveryData.notes[noteIndex].depositSig;
             }
-            writeRecoveryFile(recoveryData);
+            await writeRecoveryFile(recoveryData);
           }
         }
 
@@ -650,6 +654,7 @@ export async function executeSignedDeposits(
         new anchor.BN(note.offsetHex, "hex"),
         programId,
         "confirmed",
+        COMPUTATION_FINALIZATION_TIMEOUT_MS,
       );
 
       const noteAfterDeposit = await (program.account as any).noteAccount.fetch(
@@ -712,7 +717,7 @@ export async function executeSignedDeposits(
   // All deposits landed — recovery file is no longer needed
   if (!depositFailure) {
     try {
-      deleteRecoveryFile(recoveryId);
+      await deleteRecoveryFile(recoveryId);
     } catch {
       // non-fatal: file may already be gone
     }

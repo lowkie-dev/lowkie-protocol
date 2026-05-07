@@ -98,6 +98,10 @@ const WITHDRAW_STATUS_POLL_DELAY_MS = Number.parseInt(
   process.env.LOWKIE_WITHDRAW_STATUS_POLL_DELAY_MS ?? "1500",
   10,
 );
+const COMPUTATION_FINALIZATION_TIMEOUT_MS = Number.parseInt(
+  process.env.LOWKIE_COMPUTATION_TIMEOUT_MS ?? "300000",
+  10,
+);
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -237,7 +241,13 @@ async function compactRegistryForDenomination(
       .rpc(confirmedRpcOptions(RUNTIME_SAFETY.skipPreflight)),
   );
   await withRpcRetry("registry compaction finalization", () =>
-    awaitComputationFinalization(params.provider, offset, PROG, "confirmed"),
+    awaitComputationFinalization(
+      params.provider,
+      offset,
+      PROG,
+      "confirmed",
+      COMPUTATION_FINALIZATION_TIMEOUT_MS,
+    ),
   );
   return sig;
 }
@@ -396,7 +406,13 @@ export async function lowkieWithdraw(p: WithdrawParams) {
 
       console.log(`      ✅ Tx: ${sig}`);
       await withRpcRetry("withdraw MPC finalization", () =>
-        awaitComputationFinalization(p.provider, offset, PROG, "confirmed"),
+        awaitComputationFinalization(
+          p.provider,
+          offset,
+          PROG,
+          "confirmed",
+          COMPUTATION_FINALIZATION_TIMEOUT_MS,
+        ),
       );
       console.log("      ✅ MPC confirmed");
 

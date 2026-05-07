@@ -255,7 +255,7 @@ export async function lowkieSubmitDeposits(
   anchor.setProvider(provider);
   const program = loadLowkieProgram(provider, programId) as Program<any>;
 
-  const recoveryData = loadRecoveryFile(recoveryId);
+  const recoveryData = await loadRecoveryFile(recoveryId);
   if (!recoveryData) {
     throw new Error(`Recovery file ${recoveryId} not found`);
   }

@@ -178,6 +178,48 @@ function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, "");
 }
 
+function parseOrigin(origin: string): URL | null {
+  try {
+    return new URL(normalizeOrigin(origin));
+  } catch {
+    return null;
+  }
+}
+
+function isEquivalentLoopbackOrigin(left: string, right: string): boolean {
+  const leftOrigin = parseOrigin(left);
+  const rightOrigin = parseOrigin(right);
+
+  if (!leftOrigin || !rightOrigin) {
+    return false;
+  }
+
+  return (
+    leftOrigin.protocol === rightOrigin.protocol &&
+    leftOrigin.port === rightOrigin.port &&
+    isLoopbackHost(leftOrigin.hostname) &&
+    isLoopbackHost(rightOrigin.hostname)
+  );
+}
+
+export function isCorsOriginAllowed(
+  origin: string | undefined,
+  config: ApiSecurityConfig,
+): boolean {
+  if (!origin || config.allowedOrigins.length === 0) {
+    return true;
+  }
+
+  const normalizedOrigin = normalizeOrigin(origin);
+  if (config.allowedOrigins.includes(normalizedOrigin)) {
+    return true;
+  }
+
+  return config.allowedOrigins.some((allowedOrigin) =>
+    isEquivalentLoopbackOrigin(allowedOrigin, normalizedOrigin),
+  );
+}
+
 export function isLoopbackHost(host: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
@@ -327,6 +369,8 @@ export function buildCorsHeaders(
     "Access-Control-Allow-Headers": [
       "authorization",
       "content-type",
+      "x-lowkie-actor-role",
+      "x-lowkie-internal-executor-token",
       RECOVERY_AUTH_HEADERS.wallet,
       RECOVERY_AUTH_HEADERS.signedAt,
       RECOVERY_AUTH_HEADERS.signature,
