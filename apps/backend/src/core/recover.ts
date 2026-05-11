@@ -103,7 +103,7 @@ async function fetchNoteStatus(
 export async function recoverWithdrawal(
   recoveryId: string,
 ): Promise<RecoveryResult> {
-  const data = loadRecoveryFile(recoveryId);
+  const data = await loadRecoveryFile(recoveryId);
   if (!data) {
     throw new Error(`Recovery file not found: ${recoveryId}`);
   }
@@ -182,7 +182,7 @@ export async function recoverWithdrawal(
 
   if (pendingNotes.length === 0) {
     console.log(`\n✅ All notes resolved. Cleaning recovery file.`);
-    deleteRecoveryFile(recoveryId);
+    await deleteRecoveryFile(recoveryId);
     return { recoveryId, action: "withdraw", succeeded, failed, cleaned: true };
   }
 
@@ -245,7 +245,7 @@ export async function recoverWithdrawal(
   }
 
   if (failed.length === 0) {
-    deleteRecoveryFile(recoveryId);
+    await deleteRecoveryFile(recoveryId);
     console.log(`\n✅ Recovery complete. File removed.`);
   }
 
@@ -263,7 +263,7 @@ export async function recoverWithdrawal(
 export async function recoverRefund(
   recoveryId: string,
 ): Promise<RecoveryResult> {
-  const data = loadRecoveryFile(recoveryId);
+  const data = await loadRecoveryFile(recoveryId);
   if (!data) {
     throw new Error(`Recovery file not found: ${recoveryId}`);
   }
@@ -355,7 +355,7 @@ export async function recoverRefund(
   }
 
   if (failed.length === 0) {
-    deleteRecoveryFile(recoveryId);
+    await deleteRecoveryFile(recoveryId);
     console.log(`\n✅ All refunds complete. Recovery file removed.`);
   }
 
@@ -373,10 +373,10 @@ export async function recoverRefund(
 export async function listRecoverableTransfers(
   walletAddress?: string,
 ): Promise<RecoverableTransferSummary[]> {
-  const ids = listRecoveryFiles();
+  const ids = await listRecoveryFiles();
   const transfers = ids
-    .map((id) => {
-      const data = loadRecoveryFile(id);
+    .map(async (id) => {
+      const data = await loadRecoveryFile(id);
       return {
         id,
         createdAt: data?.createdAt ?? "unknown",
@@ -385,7 +385,9 @@ export async function listRecoverableTransfers(
         totalLamports: data?.totalLamports ?? "0",
         noteCount: data?.notes?.length ?? 0,
       };
-    })
+    });
+
+  const resolvedTransfers = (await Promise.all(transfers))
     .filter((transfer) => {
       // If no wallet specified, return all (backward compatibility for CLI)
       if (!walletAddress) {
@@ -417,8 +419,8 @@ export async function listRecoverableTransfers(
   };
 
   return await Promise.all(
-    transfers.map(async ({ sender, ...transfer }) => {
-      const data = loadRecoveryFile(transfer.id);
+    resolvedTransfers.map(async ({ sender, ...transfer }) => {
+      const data = await loadRecoveryFile(transfer.id);
       if (!data) {
         return {
           ...transfer,

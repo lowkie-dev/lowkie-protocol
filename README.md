@@ -28,6 +28,8 @@ Works on **localnet**, **devnet** (cluster offset `456`), and **mainnet-alpha** 
 
 For the implementation-level walkthrough, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
+For product positioning, the institution-layer rationale, and the strongest real-world use case, see [POSITIONING.md](./POSITIONING.md).
+
 For repository workflow and branch naming, see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
@@ -55,6 +57,8 @@ What Lowkie does **not** hide for native SOL:
 - withdrawal lamport delta for observers willing to compare balances
 
 The relayer still helps operationally and for unlinkability: it uses a different keypair from the sender, submits the withdrawal later with randomized jitter, and can run locally or as a separate `/api/relay` service.
+
+Lowkie now also includes an institution-facing control plane in the backend and dapp. That layer is not cosmetic: it is the workflow surface that lets a protocol primitive become usable by real operators. It adds instruction creation, review, recovery handling, and reconciliation so the system can be run as a settlement workflow rather than only as a raw transfer mechanism.
 
 ---
 

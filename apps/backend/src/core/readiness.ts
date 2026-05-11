@@ -6,7 +6,11 @@ import {
   getCompDefAccOffset,
   getMXEAccAddress,
 } from "@arcium-hq/client";
-import { derivePoolPda, deriveProtocolConfigPda } from "./arciumAccounts";
+import {
+  derivePoolPda,
+  deriveProtocolConfigPda,
+  resolveCompDefCircuitName,
+} from "./arciumAccounts";
 import { SUPPORTED_DENOMINATION_LAMPORTS } from "./constants";
 import { formatSol } from "./utils";
 
@@ -77,7 +81,7 @@ export async function inspectLowkieReadiness(
     name,
     address: getCompDefAccAddress(
       programId,
-      Buffer.from(getCompDefAccOffset(name)).readUInt32LE(),
+      Buffer.from(getCompDefAccOffset(resolveCompDefCircuitName(name))).readUInt32LE(),
     ),
   }));
   const pools = SUPPORTED_DENOMINATION_LAMPORTS.map((denominationLamports) => ({

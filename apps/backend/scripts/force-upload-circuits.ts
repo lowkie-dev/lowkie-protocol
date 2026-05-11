@@ -30,15 +30,18 @@ import dotenv from "dotenv";
 import {
   loadLowkieProgramContext,
 } from "../src/core/programContext";
+import {
+  resolveCompDefCircuitName,
+} from "../src/core/arciumAccounts";
 import { confirmedRpcOptions } from "../src/core/utils";
 
 dotenv.config();
 
 const CIRCUIT_ARTIFACTS: Record<string, string> = {
-  init_pool_balance: "build/init_pool_balance.arcis",
-  deposit_to_pool: "build/deposit_to_pool.arcis",
-  withdraw_from_pool: "build/withdraw_from_pool.arcis",
-  compact_registry: "build/compact_registry.arcis",
+  init_pool_balance: "build/init_pool_balance_v2.arcis",
+  deposit_to_pool: "build/deposit_to_pool_v2.arcis",
+  withdraw_from_pool: "build/withdraw_from_pool_v2.arcis",
+  compact_registry: "build/compact_registry_v2.arcis",
 };
 
 // Arcium SDK constants (from onchain.ts)
@@ -48,7 +51,7 @@ const MAX_EMBIGGEN_IX_PER_TX = 4;
 const MAX_UPLOAD_PER_TX_BYTES = 814;
 
 function compDefOffset(name: string): number {
-  return Buffer.from(getCompDefAccOffset(name)).readUInt32LE();
+  return Buffer.from(getCompDefAccOffset(resolveCompDefCircuitName(name))).readUInt32LE();
 }
 
 function loadCircuitArtifact(name: string): Uint8Array {

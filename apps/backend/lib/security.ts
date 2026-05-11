@@ -9,6 +9,11 @@ export const RECOVERY_AUTH_HEADERS = {
   signedAt: "x-lowkie-recovery-signed-at",
   signature: "x-lowkie-recovery-signature",
 } as const;
+export const INSTITUTION_ACCESS_HEADERS = {
+  wallet: "x-lowkie-institution-wallet",
+  signedAt: "x-lowkie-institution-signed-at",
+  signature: "x-lowkie-institution-signature",
+} as const;
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -19,6 +24,18 @@ export function createRecoveryAuthMessage(
   return [
     "Lowkie Recovery Authorization",
     "Authorize access to Lowkie recovery files for this wallet.",
+    `Wallet: ${walletAddress}`,
+    `Issued At: ${signedAt}`,
+  ].join("\n");
+}
+
+export function createInstitutionAccessMessage(
+  walletAddress: string,
+  signedAt: string,
+): string {
+  return [
+    "Lowkie Institution Access",
+    "Authorize access to your institution-scoped workflow and compliance views.",
     `Wallet: ${walletAddress}`,
     `Issued At: ${signedAt}`,
   ].join("\n");
@@ -36,7 +53,7 @@ function headerValueToString(value: unknown): string | null {
   return null;
 }
 
-function parseRecoverySignature(signatureBase64: string): Buffer | null {
+function parseWalletSignature(signatureBase64: string): Buffer | null {
   try {
     const signature = Buffer.from(signatureBase64, "base64");
     return signature.length === 64 ? signature : null;
@@ -58,60 +75,108 @@ function createEd25519PublicKey(walletAddress: string) {
   });
 }
 
-export function verifyRecoveryAuthorization(headers: {
-  [key: string]: unknown;
+function verifyWalletAuthorization(input: {
+  headers: { [key: string]: unknown };
+  headerNames: {
+    wallet: string;
+    signedAt: string;
+    signature: string;
+  };
+  createMessage: (walletAddress: string, signedAt: string) => string;
+  missingHeadersError: string;
+  invalidTimestampError: string;
+  expiredError: string;
+  invalidSignatureError: string;
+  mismatchError: string;
+  invalidAuthorizationError: string;
 }):
   | { ok: true; walletAddress: string; signedAt: string }
   | { ok: false; error: string } {
   const walletAddress = headerValueToString(
-    headers[RECOVERY_AUTH_HEADERS.wallet],
+    input.headers[input.headerNames.wallet],
   );
-  const signedAt = headerValueToString(headers[RECOVERY_AUTH_HEADERS.signedAt]);
+  const signedAt = headerValueToString(input.headers[input.headerNames.signedAt]);
   const signatureBase64 = headerValueToString(
-    headers[RECOVERY_AUTH_HEADERS.signature],
+    input.headers[input.headerNames.signature],
   );
 
   if (!walletAddress || !signedAt || !signatureBase64) {
     return {
       ok: false,
-      error: "Missing recovery authorization headers.",
+      error: input.missingHeadersError,
     };
   }
 
   const signedAtMs = Date.parse(signedAt);
   if (!Number.isFinite(signedAtMs)) {
-    return { ok: false, error: "Invalid recovery authorization timestamp." };
+    return { ok: false, error: input.invalidTimestampError };
   }
 
   const nowMs = Date.now();
   if (signedAtMs - nowMs > RECOVERY_AUTH_MAX_FUTURE_SKEW_MS) {
-    return { ok: false, error: "Recovery authorization timestamp is invalid." };
+    return { ok: false, error: input.invalidTimestampError };
   }
 
   if (nowMs - signedAtMs > RECOVERY_AUTH_MAX_AGE_MS) {
-    return { ok: false, error: "Recovery authorization has expired." };
+    return { ok: false, error: input.expiredError };
   }
 
-  const signature = parseRecoverySignature(signatureBase64);
+  const signature = parseWalletSignature(signatureBase64);
   if (!signature) {
-    return { ok: false, error: "Invalid recovery authorization signature." };
+    return { ok: false, error: input.invalidSignatureError };
   }
 
   try {
     const publicKey = createEd25519PublicKey(walletAddress);
     const message = Buffer.from(
-      createRecoveryAuthMessage(walletAddress, signedAt),
+      input.createMessage(walletAddress, signedAt),
       "utf8",
     );
 
     if (!verify(null, message, publicKey, signature)) {
-      return { ok: false, error: "Recovery authorization signature mismatch." };
+      return { ok: false, error: input.mismatchError };
     }
   } catch {
-    return { ok: false, error: "Invalid recovery authorization." };
+    return { ok: false, error: input.invalidAuthorizationError };
   }
 
   return { ok: true, walletAddress, signedAt };
+}
+
+export function verifyRecoveryAuthorization(headers: {
+  [key: string]: unknown;
+}):
+  | { ok: true; walletAddress: string; signedAt: string }
+  | { ok: false; error: string } {
+  return verifyWalletAuthorization({
+    headers,
+    headerNames: RECOVERY_AUTH_HEADERS,
+    createMessage: createRecoveryAuthMessage,
+    missingHeadersError: "Missing recovery authorization headers.",
+    invalidTimestampError: "Invalid recovery authorization timestamp.",
+    expiredError: "Recovery authorization has expired.",
+    invalidSignatureError: "Invalid recovery authorization signature.",
+    mismatchError: "Recovery authorization signature mismatch.",
+    invalidAuthorizationError: "Invalid recovery authorization.",
+  });
+}
+
+export function verifyInstitutionAccessAuthorization(headers: {
+  [key: string]: unknown;
+}):
+  | { ok: true; walletAddress: string; signedAt: string }
+  | { ok: false; error: string } {
+  return verifyWalletAuthorization({
+    headers,
+    headerNames: INSTITUTION_ACCESS_HEADERS,
+    createMessage: createInstitutionAccessMessage,
+    missingHeadersError: "Missing institution access authorization headers.",
+    invalidTimestampError: "Invalid institution access authorization timestamp.",
+    expiredError: "Institution access authorization has expired.",
+    invalidSignatureError: "Invalid institution access authorization signature.",
+    mismatchError: "Institution access authorization signature mismatch.",
+    invalidAuthorizationError: "Invalid institution access authorization.",
+  });
 }
 
 export interface ApiSecurityConfig {
@@ -176,6 +241,48 @@ function parseNumberEnv(
 
 function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, "");
+}
+
+function parseOrigin(origin: string): URL | null {
+  try {
+    return new URL(normalizeOrigin(origin));
+  } catch {
+    return null;
+  }
+}
+
+function isEquivalentLoopbackOrigin(left: string, right: string): boolean {
+  const leftOrigin = parseOrigin(left);
+  const rightOrigin = parseOrigin(right);
+
+  if (!leftOrigin || !rightOrigin) {
+    return false;
+  }
+
+  return (
+    leftOrigin.protocol === rightOrigin.protocol &&
+    leftOrigin.port === rightOrigin.port &&
+    isLoopbackHost(leftOrigin.hostname) &&
+    isLoopbackHost(rightOrigin.hostname)
+  );
+}
+
+export function isCorsOriginAllowed(
+  origin: string | undefined,
+  config: ApiSecurityConfig,
+): boolean {
+  if (!origin || config.allowedOrigins.length === 0) {
+    return true;
+  }
+
+  const normalizedOrigin = normalizeOrigin(origin);
+  if (config.allowedOrigins.includes(normalizedOrigin)) {
+    return true;
+  }
+
+  return config.allowedOrigins.some((allowedOrigin) =>
+    isEquivalentLoopbackOrigin(allowedOrigin, normalizedOrigin),
+  );
 }
 
 export function isLoopbackHost(host: string): boolean {
@@ -327,6 +434,8 @@ export function buildCorsHeaders(
     "Access-Control-Allow-Headers": [
       "authorization",
       "content-type",
+      "x-lowkie-actor-role",
+      "x-lowkie-internal-executor-token",
       RECOVERY_AUTH_HEADERS.wallet,
       RECOVERY_AUTH_HEADERS.signedAt,
       RECOVERY_AUTH_HEADERS.signature,

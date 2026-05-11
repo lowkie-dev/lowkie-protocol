@@ -43,11 +43,23 @@ import {
 
 dotenv.config();
 
-const CIRCUIT_ARTIFACTS = {
-  init_pool_balance: "build/init_pool_balance.arcis",
-  deposit_to_pool: "build/deposit_to_pool.arcis",
-  withdraw_from_pool: "build/withdraw_from_pool.arcis",
-  compact_registry: "build/compact_registry.arcis",
+const COMP_DEF_SPECS = {
+  init_pool_balance: {
+    circuitName: "init_pool_balance_v2",
+    artifactPath: "build/init_pool_balance_v2.arcis",
+  },
+  deposit_to_pool: {
+    circuitName: "deposit_to_pool_v2",
+    artifactPath: "build/deposit_to_pool_v2.arcis",
+  },
+  withdraw_from_pool: {
+    circuitName: "withdraw_from_pool_v2",
+    artifactPath: "build/withdraw_from_pool_v2.arcis",
+  },
+  compact_registry: {
+    circuitName: "compact_registry_v2",
+    artifactPath: "build/compact_registry_v2.arcis",
+  },
 } as const;
 
 const CIRCUIT_UPLOAD_CHUNK_SIZE = Number.parseInt(
@@ -58,8 +70,12 @@ const BOOTSTRAP_FEE_BUFFER_LAMPORTS = BigInt(
   Math.floor(0.25 * LAMPORTS_PER_SOL),
 );
 
-type CompDefName = keyof typeof CIRCUIT_ARTIFACTS;
+type CompDefName = keyof typeof COMP_DEF_SPECS;
 type CircuitRegistrationMode = "onchain" | "offchain";
+
+function getCircuitName(compDefName: CompDefName): string {
+  return COMP_DEF_SPECS[compDefName].circuitName;
+}
 
 function getOffchainCircuitUrlEnvName(compDefName: CompDefName): string {
   return `LOWKIE_OFFCHAIN_${compDefName.toUpperCase()}_URL`;
@@ -73,7 +89,7 @@ function hasConfiguredOffchainCircuitSource(): boolean {
     return true;
   }
 
-  return (Object.keys(CIRCUIT_ARTIFACTS) as CompDefName[]).some(
+  return (Object.keys(COMP_DEF_SPECS) as CompDefName[]).some(
     (compDefName) => {
       const value = process.env[getOffchainCircuitUrlEnvName(compDefName)];
       return typeof value === "string" && value.trim().length > 0;
@@ -105,7 +121,7 @@ function resolveOffchainCircuitBaseUrl(
   }
 
   const hasExplicitCircuitUrl = (
-    Object.keys(CIRCUIT_ARTIFACTS) as CompDefName[]
+    Object.keys(COMP_DEF_SPECS) as CompDefName[]
   ).some((compDefName) => {
     const value = process.env[getOffchainCircuitUrlEnvName(compDefName)];
     return typeof value === "string" && value.trim().length > 0;
@@ -126,7 +142,7 @@ function resolveOffchainCircuitBaseUrl(
 }
 
 function loadCircuitHash(compDefName: CompDefName): number[] {
-  const artifactPath = path.resolve("build", `${compDefName}.hash`);
+  const artifactPath = path.resolve("build", `${getCircuitName(compDefName)}.hash`);
   const raw = JSON.parse(fs.readFileSync(artifactPath, "utf8")) as unknown;
 
   if (
@@ -160,17 +176,18 @@ function getOffchainCircuitSource(
   }
 
   return {
-    sourceUrl: explicitSourceUrl ?? `${offchainBaseUrl}${compDefName}.arcis`,
+    sourceUrl:
+      explicitSourceUrl ?? `${offchainBaseUrl}${getCircuitName(compDefName)}.arcis`,
     hash: loadCircuitHash(compDefName),
   };
 }
 
-function compDefOffset(name: string): number {
-  return Buffer.from(getCompDefAccOffset(name)).readUInt32LE();
+function compDefOffset(compDefName: CompDefName): number {
+  return Buffer.from(getCompDefAccOffset(getCircuitName(compDefName))).readUInt32LE();
 }
 
 function loadCircuitArtifact(compDefName: CompDefName): Uint8Array {
-  const artifactPath = path.resolve(CIRCUIT_ARTIFACTS[compDefName]);
+  const artifactPath = path.resolve(COMP_DEF_SPECS[compDefName].artifactPath);
   return new Uint8Array(fs.readFileSync(artifactPath));
 }
 
@@ -198,7 +215,7 @@ async function assertSufficientBootstrapBalance(
   const shortages: string[] = [];
   let totalShortfallLamports = 0n;
 
-  for (const compDefName of Object.keys(CIRCUIT_ARTIFACTS) as CompDefName[]) {
+  for (const compDefName of Object.keys(COMP_DEF_SPECS) as CompDefName[]) {
     const circuitArtifact = loadCircuitArtifact(compDefName);
     const requiredAccountBytes = circuitArtifact.length + 9;
     const requiredLamports = BigInt(
@@ -277,10 +294,19 @@ async function ensureComputationDefinitions(
       "confirmed",
     );
 
-    if (!existing) {
-      console.log(
-        `Registering computation definition: ${compDefName} (${mode})`,
-      );
+    const forceReinit = process.env.FORCE_REINIT_COMP_DEFS === "true";
+
+    if (!existing || forceReinit) {
+      if (forceReinit && existing) {
+        console.log(
+          `Force re-registering computation definition: ${compDefName} (${mode})`,
+        );
+        console.log(`  Source: ${offchainSource?.sourceUrl}`);
+      } else {
+        console.log(
+          `Registering computation definition: ${compDefName} (${mode})`,
+        );
+      }
       await (program.methods as any)
         [method](
           offchainSource?.sourceUrl ?? null,
@@ -337,7 +363,7 @@ async function ensureComputationDefinitions(
 
     await uploadCircuit(
       provider,
-      compDefName,
+      getCircuitName(compDefName),
       programId,
       loadCircuitArtifact(compDefName),
       true,

@@ -12,6 +12,23 @@ import {
   getClockAccAddress,
 } from "@arcium-hq/client";
 
+const COMP_DEF_CIRCUIT_NAMES = {
+  init_pool_balance: "init_pool_balance_v2",
+  deposit_to_pool: "deposit_to_pool_v2",
+  withdraw_from_pool: "withdraw_from_pool_v2",
+  compact_registry: "compact_registry_v2",
+} as const;
+
+export type LogicalCompDefName = keyof typeof COMP_DEF_CIRCUIT_NAMES;
+
+export function resolveCompDefCircuitName(compDefName: string): string {
+  return (
+    COMP_DEF_CIRCUIT_NAMES[
+      compDefName as LogicalCompDefName
+    ] ?? compDefName
+  );
+}
+
 export function encodeDenominationSeed(
   denominationLamports: bigint | number,
 ): Buffer {
@@ -87,7 +104,7 @@ export function buildArciumQueueAccounts(
   compDefName: string,
 ) {
   const compDefOffset = Buffer.from(
-    getCompDefAccOffset(compDefName),
+    getCompDefAccOffset(resolveCompDefCircuitName(compDefName)),
   ).readUInt32LE();
   return {
     computationAccount: getComputationAccAddress(

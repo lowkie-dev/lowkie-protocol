@@ -12,6 +12,7 @@ test-ledger/
 /tmp/lowkie-*.json
 /recovery/
 **/recovery/
+/apps/backend/control-plane/
 TECHNICAL_SPEC.md
 /artifacts/*
 *.tgz
