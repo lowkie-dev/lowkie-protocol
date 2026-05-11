@@ -6,7 +6,9 @@
     "demo:seed": "ts-node --project tsconfig.json scripts/controlPlaneDemo.ts seed",
     "start": "ts-node --project tsconfig.json server.ts",
     "migrate": "ts-node --project tsconfig.json lib/runMigrations.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "viewkey:generate": "ts-node --project tsconfig.json scripts/generate-compliance-view-key.ts",
+    "audit:decrypt": "ts-node --project tsconfig.json scripts/decrypt-compliance-audit.ts"
   },
   "dependencies": {
     "@arcium-hq/client": "^0.9.5",

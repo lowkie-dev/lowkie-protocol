@@ -51,6 +51,8 @@ import {
   createFixedWindowRateLimiter,
   isAuthorized,
   isCorsOriginAllowed,
+  INSTITUTION_ACCESS_HEADERS,
+  verifyInstitutionAccessAuthorization,
   RECOVERY_AUTH_HEADERS,
   resolveApiSecurityConfig,
   verifyRecoveryAuthorization,
@@ -68,7 +70,22 @@ import {
   transitionSettlementInstruction,
   validateSettlementInstructionRequest,
 } from "./lib/controlPlane";
+import { listComplianceAuditRecords } from "./lib/complianceAudit";
 import { getStorageBackend } from "./lib/db";
+import {
+  createInstitution,
+  getInstitution,
+  getInstitutionMember,
+  institutionMemberHasAnyRole,
+  type InstitutionCreateRequest,
+  type InstitutionMemberInput,
+  type InstitutionRecord,
+  listInstitutions,
+  listInstitutionsForWallet,
+  updateInstitution,
+  validateInstitutionCreateRequest,
+  validateInstitutionUpdateRequest,
+} from "./lib/institutions";
 
 dotenv.config();
 
@@ -119,6 +136,60 @@ const EXECUTION_BINDING_TTL_MS = Number.parseInt(
   process.env.LOWKIE_EXECUTION_BINDING_TTL_MS ?? "600000",
   10,
 );
+const PLATFORM_ADMIN_WALLETS = (() => {
+  const wallets = new Set<string>();
+  const configured = process.env.LOWKIE_PLATFORM_ADMIN_WALLETS?.trim();
+
+  if (configured) {
+    for (const candidate of configured.split(",")) {
+      const trimmed = candidate.trim();
+      if (trimmed) {
+        wallets.add(trimmed);
+      }
+    }
+  }
+
+  const anchorWallet = resolveOptionalKeypairFromEnv("ANCHOR_WALLET")?.keypair.publicKey.toBase58();
+  if (anchorWallet) {
+    wallets.add(anchorWallet);
+  }
+
+  return wallets;
+})();
+const DEMO_ACCESS_ENV_PATTERN = /^(1|true|yes|on)$/i;
+const ALLOW_DEMO_SELF_SERVICE_INSTITUTION_CREATION = DEMO_ACCESS_ENV_PATTERN.test(
+  process.env.LOWKIE_DEMO_ALLOW_ANY_AUTHENTICATED_WALLET ?? "",
+);
+
+const INSTITUTION_READ_ROLES = [
+  "admin",
+  "operator",
+  "reviewer",
+  "executor",
+  "compliance",
+] as const;
+const INSTITUTION_CREATE_ROLES = ["admin", "operator"] as const;
+const INSTITUTION_REVIEW_ROLES = ["admin", "reviewer"] as const;
+const INSTITUTION_EXECUTION_ROLES = ["admin", "executor"] as const;
+const INSTITUTION_COMPLIANCE_ROLES = ["admin", "reviewer", "compliance"] as const;
+const INSTITUTION_ADMIN_ROLES = ["admin"] as const;
+
+function withCreatorMembership(
+  request: InstitutionCreateRequest,
+  walletAddress: string,
+): InstitutionCreateRequest {
+  const creatorMember: InstitutionMemberInput = {
+    walletAddress,
+    roles: ["admin", "operator", "reviewer", "executor", "compliance"],
+    displayName: "Institution Creator",
+    status: "ACTIVE",
+  };
+
+  return {
+    ...request,
+    members: [...(request.members ?? []), creatorMember],
+  };
+}
 
 function parseTenantMaxAmountSolPolicy(): Readonly<Record<string, number>> {
   const raw = process.env.LOWKIE_TENANT_MAX_AMOUNT_SOL_JSON?.trim();
@@ -169,6 +240,15 @@ function parseTenantRecipientAllowlistPolicy(): Readonly<Record<string, string[]
 const TENANT_MAX_AMOUNT_SOL_POLICY = parseTenantMaxAmountSolPolicy();
 const TENANT_ALLOWED_RECIPIENTS_POLICY = parseTenantRecipientAllowlistPolicy();
 
+function parseConfiguredAmountSol(value: string | null | undefined): number | null {
+  if (!value) {
+    return null;
+  }
+
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 function parseCreateRequestTotalAmountSol(counterparties: unknown): number {
   if (!Array.isArray(counterparties)) {
     return NaN;
@@ -188,22 +268,41 @@ function checkTenantExecutionPolicy(input: {
   tenantId: string;
   amountSol: number;
   recipientAddress: string | null;
+  counterpartyIds?: string[];
+  institution?: InstitutionRecord | null;
 }): string | null {
   const tenantId = input.tenantId.trim();
   if (!tenantId) {
     return "tenantId is required for tenant execution policy checks.";
   }
 
-  const maxAmountSol = TENANT_MAX_AMOUNT_SOL_POLICY[tenantId];
+  const maxAmountSol =
+    parseConfiguredAmountSol(input.institution?.settlementPolicy.maxInstructionAmountSol) ??
+    TENANT_MAX_AMOUNT_SOL_POLICY[tenantId];
   if (typeof maxAmountSol === "number" && input.amountSol > maxAmountSol) {
     return `Instruction amount exceeds tenant policy max (${maxAmountSol} SOL).`;
   }
 
-  const recipientAllowlist = TENANT_ALLOWED_RECIPIENTS_POLICY[tenantId];
+  const recipientAllowlist =
+    input.institution?.settlementPolicy.allowedRecipientAddresses.length
+      ? input.institution.settlementPolicy.allowedRecipientAddresses
+      : TENANT_ALLOWED_RECIPIENTS_POLICY[tenantId];
   if (Array.isArray(recipientAllowlist) && recipientAllowlist.length > 0) {
     if (!input.recipientAddress || !recipientAllowlist.includes(input.recipientAddress)) {
       return "Instruction recipient is not allowlisted for this tenant.";
     }
+  }
+
+  const allowedCounterpartyIds = input.institution?.settlementPolicy.allowedCounterpartyIds;
+  if (
+    Array.isArray(allowedCounterpartyIds) &&
+    allowedCounterpartyIds.length > 0 &&
+    Array.isArray(input.counterpartyIds) &&
+    input.counterpartyIds.some(
+      (counterpartyId) => !allowedCounterpartyIds.includes(counterpartyId),
+    )
+  ) {
+    return "Instruction counterparty is not allowlisted for this tenant.";
   }
 
   return null;
@@ -376,6 +475,83 @@ function requireInternalExecutorToken(
   }
 
   return true;
+}
+
+function authorizeInstitutionPrincipal(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): string | null {
+  const verification = verifyInstitutionAccessAuthorization(
+    request.headers as Record<string, unknown>,
+  );
+  if (!verification.ok) {
+    reply.status(401).send({ success: false, error: verification.error });
+    return null;
+  }
+
+  return verification.walletAddress;
+}
+
+async function authorizeInstitutionAccess(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  institutionId: string,
+  allowedRoles: readonly (
+    | "admin"
+    | "operator"
+    | "reviewer"
+    | "executor"
+    | "compliance"
+  )[],
+): Promise<{ walletAddress: string; institution: InstitutionRecord } | null> {
+  const walletAddress = authorizeInstitutionPrincipal(request, reply);
+  if (!walletAddress) {
+    return null;
+  }
+
+  let institution: InstitutionRecord | null;
+  try {
+    institution = await getInstitution(institutionId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(
+      "Institution access authorization error:",
+      redactErrorMessage(message),
+    );
+    reply.status(500).send({
+      success: false,
+      error: "Failed to authorize institution access",
+    });
+    return null;
+  }
+
+  if (!institution) {
+    reply.status(404).send({ success: false, error: "Institution not found" });
+    return null;
+  }
+
+  if (PLATFORM_ADMIN_WALLETS.has(walletAddress)) {
+    return { walletAddress, institution };
+  }
+
+  const member = getInstitutionMember(institution, walletAddress);
+  if (!member) {
+    reply.status(403).send({
+      success: false,
+      error: "You do not have access to this institution.",
+    });
+    return null;
+  }
+
+  if (!institutionMemberHasAnyRole(member, allowedRoles)) {
+    reply.status(403).send({
+      success: false,
+      error: "Your institution membership does not permit this action.",
+    });
+    return null;
+  }
+
+  return { walletAddress, institution };
 }
 
 const REMOTE_RELAYER = resolveRemoteRelayerConfig();
@@ -646,12 +822,15 @@ fastify.register(cors, {
   origin(origin, callback) {
     callback(null, isCorsOriginAllowed(origin, SECURITY));
   },
-  methods: ["GET", "POST", "DELETE", "OPTIONS"],
+  methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: [
     "authorization",
     "content-type",
     "x-lowkie-actor-role",
     "x-lowkie-internal-executor-token",
+    INSTITUTION_ACCESS_HEADERS.wallet,
+    INSTITUTION_ACCESS_HEADERS.signedAt,
+    INSTITUTION_ACCESS_HEADERS.signature,
     RECOVERY_AUTH_HEADERS.wallet,
     RECOVERY_AUTH_HEADERS.signedAt,
     RECOVERY_AUTH_HEADERS.signature,
@@ -747,6 +926,10 @@ fastify.get("/api/pool/status", async (request, reply) => {
 fastify.register(async (instance) => {
   // Authorization & Rate Limit Hook
   instance.addHook("preHandler", async (request, reply) => {
+    if (request.method === "OPTIONS") {
+      return;
+    }
+
     // 1. Auth Check
     const authHeader = request.headers.authorization;
     if (!isAuthorized(authHeader, SECURITY)) {
@@ -771,29 +954,58 @@ fastify.register(async (instance) => {
   });
 
   instance.post("/v1/instructions", async (request, reply) => {
-    if (!requireActorRole(request, reply, ["operator"])) {
-      return;
-    }
-
-    const body = request.body as {
-      tenantId?: string;
-      metadata?: { destinationAddress?: string };
-      counterparties?: Array<{ amount?: string }>;
-    };
-    const createPolicyError = checkTenantExecutionPolicy({
-      tenantId: body.tenantId?.trim() || "",
-      amountSol: parseCreateRequestTotalAmountSol(body.counterparties),
-      recipientAddress: body.metadata?.destinationAddress?.trim() || null,
-    });
-    if (createPolicyError) {
-      reply.status(403).send({ success: false, error: createPolicyError });
-      return;
-    }
-
     try {
+      const body = request.body as {
+        tenantId?: string;
+        metadata?: { destinationAddress?: string };
+        counterparties?: Array<{ id?: string; amount?: string }>;
+      };
       const validationError = validateSettlementInstructionRequest(request.body);
       if (validationError) {
         reply.status(400).send({ success: false, error: validationError });
+        return;
+      }
+
+      const institutionAccess = await authorizeInstitutionAccess(
+        request,
+        reply,
+        body.tenantId!.trim(),
+        INSTITUTION_CREATE_ROLES,
+      );
+      if (!institutionAccess) {
+        return;
+      }
+
+      const institutionId = body.tenantId?.trim() || "";
+      const institution = await getInstitution(institutionId);
+      if (!institution) {
+        reply.status(404).send({
+          success: false,
+          error: `Institution ${institutionId} is not registered.`,
+        });
+        return;
+      }
+
+      if (institution.status !== "ACTIVE") {
+        reply.status(409).send({
+          success: false,
+          error: `Institution ${institutionId} is not active.`,
+        });
+        return;
+      }
+
+      const createPolicyError = checkTenantExecutionPolicy({
+        tenantId: institutionId,
+        amountSol: parseCreateRequestTotalAmountSol(body.counterparties),
+        recipientAddress: body.metadata?.destinationAddress?.trim() || null,
+        counterpartyIds:
+          body.counterparties
+            ?.map((counterparty) => counterparty.id?.trim() || "")
+            .filter((counterpartyId) => counterpartyId.length > 0) ?? [],
+        institution,
+      });
+      if (createPolicyError) {
+        reply.status(403).send({ success: false, error: createPolicyError });
         return;
       }
 
@@ -815,6 +1027,193 @@ fastify.register(async (instance) => {
     }
   });
 
+  instance.get("/v1/institutions", async (request, reply) => {
+    try {
+      const walletAddress = authorizeInstitutionPrincipal(request, reply);
+      if (!walletAddress) {
+        return;
+      }
+
+      const institutions = PLATFORM_ADMIN_WALLETS.has(walletAddress)
+        ? await listInstitutions()
+        : await listInstitutionsForWallet(walletAddress);
+      reply.send({ success: true, institutions });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("List institutions error:", redactErrorMessage(message));
+      reply.status(500).send({
+        success: false,
+        error: "Failed to list institutions",
+      });
+    }
+  });
+
+  instance.get(
+    "/v1/institutions/:id",
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const institutionAccess = await authorizeInstitutionAccess(
+        request,
+        reply,
+        request.params.id,
+        INSTITUTION_READ_ROLES,
+      );
+      if (!institutionAccess) {
+        return;
+      }
+
+      try {
+        reply.send({ success: true, institution: institutionAccess.institution });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("Read institution error:", redactErrorMessage(message));
+        reply.status(500).send({
+          success: false,
+          error: "Failed to read institution",
+        });
+      }
+    },
+  );
+
+  instance.get(
+    "/v1/institutions/:id/compliance-audit",
+    async (
+      request: FastifyRequest<{
+        Params: { id: string };
+        Querystring: { instructionId?: string; keyId?: string; limit?: string };
+      }>,
+      reply,
+    ) => {
+      const institutionAccess = await authorizeInstitutionAccess(
+        request,
+        reply,
+        request.params.id,
+        INSTITUTION_COMPLIANCE_ROLES,
+      );
+      if (!institutionAccess) {
+        return;
+      }
+
+      try {
+        const parsedLimit = request.query.limit
+          ? Number.parseInt(request.query.limit, 10)
+          : 50;
+        const records = await listComplianceAuditRecords({
+          institutionId: institutionAccess.institution.institutionId,
+          instructionId: request.query.instructionId?.trim() || undefined,
+          keyId: request.query.keyId?.trim() || undefined,
+          limit: Number.isFinite(parsedLimit)
+            ? Math.min(Math.max(parsedLimit, 1), 200)
+            : 50,
+        });
+
+        reply.send({
+          success: true,
+          institutionId: institutionAccess.institution.institutionId,
+          encrypted: true,
+          records,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(
+          "List compliance audit error:",
+          redactErrorMessage(message),
+        );
+        reply.status(500).send({
+          success: false,
+          error: "Failed to list compliance audit records",
+        });
+      }
+    },
+  );
+
+  instance.post("/v1/institutions", async (request, reply) => {
+    const walletAddress = authorizeInstitutionPrincipal(request, reply);
+    if (!walletAddress) {
+      return;
+    }
+
+    const isPlatformAdmin = PLATFORM_ADMIN_WALLETS.has(walletAddress);
+    if (!isPlatformAdmin && !ALLOW_DEMO_SELF_SERVICE_INSTITUTION_CREATION) {
+      reply.status(403).send({
+        success: false,
+        error: "Only platform administrators can create institutions.",
+      });
+      return;
+    }
+
+    try {
+      const validationError = validateInstitutionCreateRequest(request.body);
+      if (validationError) {
+        reply.status(400).send({ success: false, error: validationError });
+        return;
+      }
+
+      const createRequest = isPlatformAdmin
+        ? (request.body as InstitutionCreateRequest)
+        : withCreatorMembership(
+            request.body as InstitutionCreateRequest,
+            walletAddress,
+          );
+      const result = await createInstitution(createRequest as never);
+      reply.status(result.created ? 201 : 200).send({
+        success: true,
+        created: result.created,
+        institution: result.institution,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("Create institution error:", redactErrorMessage(message));
+      reply.status(500).send({
+        success: false,
+        error: "Failed to create institution",
+      });
+    }
+  });
+
+  instance.patch(
+    "/v1/institutions/:id",
+    async (
+      request: FastifyRequest<{
+        Params: { id: string };
+        Body: Record<string, unknown>;
+      }>,
+      reply,
+    ) => {
+      const institutionAccess = await authorizeInstitutionAccess(
+        request,
+        reply,
+        request.params.id,
+        INSTITUTION_ADMIN_ROLES,
+      );
+      if (!institutionAccess) {
+        return;
+      }
+
+      try {
+        const validationError = validateInstitutionUpdateRequest(request.body);
+        if (validationError) {
+          reply.status(400).send({ success: false, error: validationError });
+          return;
+        }
+
+        const institution = await updateInstitution(request.params.id, request.body as never);
+        if (!institution) {
+          reply.status(404).send({ success: false, error: "Institution not found" });
+          return;
+        }
+
+        reply.send({ success: true, institution });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("Update institution error:", redactErrorMessage(message));
+        reply.status(500).send({
+          success: false,
+          error: "Failed to update institution",
+        });
+      }
+    },
+  );
+
   instance.get(
     "/v1/instructions",
     async (
@@ -823,7 +1222,8 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["operator", "reviewer", "executor"])) {
+      const walletAddress = authorizeInstitutionPrincipal(request, reply);
+      if (!walletAddress) {
         return;
       }
 
@@ -835,10 +1235,32 @@ fastify.register(async (instance) => {
           ? Math.min(Math.max(parsedLimit, 1), 100)
           : 25;
 
-        const instructions = await listSettlementInstructions({
-          tenantId: request.query.tenantId?.trim() || undefined,
-          limit,
-        });
+        const accessibleInstitutions = PLATFORM_ADMIN_WALLETS.has(walletAddress)
+          ? await listInstitutions()
+          : await listInstitutionsForWallet(walletAddress);
+        const accessibleInstitutionIds = new Set(
+          accessibleInstitutions.map((institution) => institution.institutionId),
+        );
+
+        if (
+          request.query.tenantId?.trim() &&
+          !accessibleInstitutionIds.has(request.query.tenantId.trim())
+        ) {
+          reply.status(403).send({
+            success: false,
+            error: "You do not have access to that institution.",
+          });
+          return;
+        }
+
+        const instructions = request.query.tenantId?.trim()
+          ? await listSettlementInstructions({
+              tenantId: request.query.tenantId.trim(),
+              limit,
+            })
+          : (await listSettlementInstructions({ limit: Math.min(limit * 10, 500) }))
+              .filter((instruction) => accessibleInstitutionIds.has(instruction.tenantId))
+              .slice(0, limit);
 
         reply.send({ success: true, instructions });
       } catch (error) {
@@ -857,16 +1279,22 @@ fastify.register(async (instance) => {
   instance.get(
     "/v1/instructions/:id",
     async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
-      if (!requireActorRole(request, reply, ["operator", "reviewer", "executor"])) {
-        return;
-      }
-
       try {
         const instruction = await getSettlementInstruction(request.params.id);
         if (!instruction) {
           reply
             .status(404)
             .send({ success: false, error: "Instruction not found" });
+          return;
+        }
+
+        const institutionAccess = await authorizeInstitutionAccess(
+          request,
+          reply,
+          instruction.tenantId,
+          INSTITUTION_READ_ROLES,
+        );
+        if (!institutionAccess) {
           return;
         }
 
@@ -893,12 +1321,24 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["reviewer"])) {
-        return;
-      }
-
       const reviewedBy = request.body?.reviewedBy?.trim() || "reviewer";
       try {
+        const existingInstruction = await getSettlementInstruction(request.params.id);
+        if (!existingInstruction) {
+          reply.status(404).send({ success: false, error: "Instruction not found" });
+          return;
+        }
+
+        const institutionAccess = await authorizeInstitutionAccess(
+          request,
+          reply,
+          existingInstruction.tenantId,
+          INSTITUTION_REVIEW_ROLES,
+        );
+        if (!institutionAccess) {
+          return;
+        }
+
         const instruction = await reviewSettlementInstruction(
           request.params.id,
           "APPROVED",
@@ -930,12 +1370,24 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["reviewer"])) {
-        return;
-      }
-
       const reviewedBy = request.body?.reviewedBy?.trim() || "reviewer";
       try {
+        const existingInstruction = await getSettlementInstruction(request.params.id);
+        if (!existingInstruction) {
+          reply.status(404).send({ success: false, error: "Instruction not found" });
+          return;
+        }
+
+        const institutionAccess = await authorizeInstitutionAccess(
+          request,
+          reply,
+          existingInstruction.tenantId,
+          INSTITUTION_REVIEW_ROLES,
+        );
+        if (!institutionAccess) {
+          return;
+        }
+
         const instruction = await reviewSettlementInstruction(
           request.params.id,
           "REJECTED",
@@ -967,10 +1419,6 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["operator"])) {
-        return;
-      }
-
       const CANCELLABLE_STATES = new Set([
         "RECEIVED", "VALIDATING", "APPROVED", "HELD", "ESCALATED", "PLANNED",
       ]);
@@ -979,6 +1427,16 @@ fastify.register(async (instance) => {
         const instruction = await getSettlementInstruction(request.params.id);
         if (!instruction) {
           reply.status(404).send({ success: false, error: "Instruction not found" });
+          return;
+        }
+
+        const institutionAccess = await authorizeInstitutionAccess(
+          request,
+          reply,
+          instruction.tenantId,
+          INSTITUTION_CREATE_ROLES,
+        );
+        if (!institutionAccess) {
           return;
         }
 
@@ -1014,13 +1472,19 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["executor"])) {
-        return;
-      }
-
       const instruction = await getSettlementInstruction(request.params.id);
       if (!instruction) {
         reply.status(404).send({ success: false, error: "Instruction not found" });
+        return;
+      }
+
+      const institutionAccess = await authorizeInstitutionAccess(
+        request,
+        reply,
+        instruction.tenantId,
+        INSTITUTION_EXECUTION_ROLES,
+      );
+      if (!institutionAccess) {
         return;
       }
 
@@ -1034,6 +1498,8 @@ fastify.register(async (instance) => {
         tenantId: instruction.tenantId,
         amountSol: getInstructionAmountSol(instruction),
         recipientAddress: instruction.executionSummary.recipientAddress,
+        counterpartyIds: instruction.counterparties.map((counterparty) => counterparty.id),
+        institution: await getInstitution(instruction.tenantId),
       });
       if (tenantPolicyError) {
         reply.status(409).send({ success: false, error: tenantPolicyError, instruction });
@@ -1147,13 +1613,19 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["executor"])) {
-        return;
-      }
-
       const instruction = await getSettlementInstruction(request.params.id);
       if (!instruction) {
         reply.status(404).send({ success: false, error: "Instruction not found" });
+        return;
+      }
+
+      const institutionAccess = await authorizeInstitutionAccess(
+        request,
+        reply,
+        instruction.tenantId,
+        INSTITUTION_EXECUTION_ROLES,
+      );
+      if (!institutionAccess) {
         return;
       }
 
@@ -1167,6 +1639,8 @@ fastify.register(async (instance) => {
         tenantId: instruction.tenantId,
         amountSol: getInstructionAmountSol(instruction),
         recipientAddress: instruction.executionSummary.recipientAddress,
+        counterpartyIds: instruction.counterparties.map((counterparty) => counterparty.id),
+        institution: await getInstitution(instruction.tenantId),
       });
       if (tenantPolicyError) {
         reply.status(409).send({ success: false, error: tenantPolicyError, instruction });
@@ -1381,6 +1855,8 @@ fastify.register(async (instance) => {
         tenantId: instruction.tenantId,
         amountSol: getInstructionAmountSol(instruction),
         recipientAddress: instruction.executionSummary.recipientAddress,
+        counterpartyIds: instruction.counterparties.map((counterparty) => counterparty.id),
+        institution: await getInstitution(instruction.tenantId),
       });
       if (tenantPolicyError) {
         reply.status(409).send({ success: false, error: tenantPolicyError, instruction });
@@ -1515,12 +1991,24 @@ fastify.register(async (instance) => {
       }>,
       reply,
     ) => {
-      if (!requireActorRole(request, reply, ["reviewer"])) {
-        return;
-      }
-
       const resolvedBy = request.body?.resolvedBy?.trim() || "operator";
       try {
+        const existingInstruction = await getSettlementInstruction(request.params.id);
+        if (!existingInstruction) {
+          reply.status(404).send({ success: false, error: "Instruction not found" });
+          return;
+        }
+
+        const institutionAccess = await authorizeInstitutionAccess(
+          request,
+          reply,
+          existingInstruction.tenantId,
+          INSTITUTION_REVIEW_ROLES,
+        );
+        if (!institutionAccess) {
+          return;
+        }
+
         const instruction = await resolveInstructionReconciliation(
           request.params.id,
           {

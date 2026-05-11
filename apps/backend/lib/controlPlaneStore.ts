@@ -5,6 +5,7 @@ import type {
   AuditEventRecord,
   SettlementInstructionRecord,
 } from "./controlPlane";
+import { appendComplianceAuditDisclosures } from "./complianceAudit";
 
 const CONTROL_PLANE_DIR =
   process.env.LOWKIE_CONTROL_PLANE_DIR ?? "./control-plane";
@@ -102,6 +103,7 @@ export async function appendInstructionAuditEvent(
 ): Promise<void> {
   if (getStorageBackend() === "file") {
     await appendAuditEventFile(event);
+    await appendComplianceAuditDisclosures(event);
     return;
   }
 
@@ -130,6 +132,8 @@ export async function appendInstructionAuditEvent(
       ],
     );
   });
+
+  await appendComplianceAuditDisclosures(event);
 }
 
 export async function writeInstructionRecord(
