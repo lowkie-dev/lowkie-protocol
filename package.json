@@ -14,7 +14,8 @@
     "sdk:typecheck": "yarn --cwd packages/lowkie-sdk typecheck",
     "devnet:test": "arcium test --cluster devnet",
     "send": "ts-node apps/backend/src/core/send.ts",
-    "relay": "ts-node apps/backend/src/core/relayer.ts"
+    "relay": "ts-node apps/backend/src/core/relayer.ts",
+    "upload:pinata": "ts-node apps/backend/scripts/upload-to-pinata.ts"
   },
   "dependencies": {
     "@arcium-hq/client": "^0.9.5",

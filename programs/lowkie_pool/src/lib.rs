@@ -34,10 +34,10 @@ declare_id!("8BQ1SwL7udKofSCAGgYXcRX7uMCvt33k6nbSEbXBkYNF");
 
 /// Computation definition offsets — derived at compile time from circuit names.
 /// These must match the `#[instruction]` function names in `encrypted-ixs/circuits.rs`.
-const COMP_DEF_OFFSET_INIT_POOL: u32 = comp_def_offset("init_pool_balance");
-const COMP_DEF_OFFSET_DEPOSIT:   u32 = comp_def_offset("deposit_to_pool");
-const COMP_DEF_OFFSET_WITHDRAW:  u32 = comp_def_offset("withdraw_from_pool");
-const COMP_DEF_OFFSET_COMPACT:   u32 = comp_def_offset("compact_registry");
+const COMP_DEF_OFFSET_INIT_POOL: u32 = comp_def_offset("init_pool_balance_v2");
+const COMP_DEF_OFFSET_DEPOSIT:   u32 = comp_def_offset("deposit_to_pool_v2");
+const COMP_DEF_OFFSET_WITHDRAW:  u32 = comp_def_offset("withdraw_from_pool_v2");
+const COMP_DEF_OFFSET_COMPACT:   u32 = comp_def_offset("compact_registry_v2");
 
 const NULLIFIER_REGISTRY_CAPACITY: usize = 4;
 const NULLIFIER_WORDS_PER_ENTRY: usize = 2;
@@ -241,7 +241,7 @@ pub mod lowkie_pool {
             ctx.accounts,
             computation_offset,
             args,
-            vec![InitPoolBalanceCallback::callback_ix(
+            vec![InitPoolBalanceV2Callback::callback_ix(
                 computation_offset,
                 &ctx.accounts.mxe_account,
                 &[
@@ -254,16 +254,16 @@ pub mod lowkie_pool {
         Ok(())
     }
 
-    #[arcium_callback(encrypted_ix = "init_pool_balance")]
-    pub fn init_pool_balance_callback(
-        ctx: Context<InitPoolBalanceCallback>,
-        output: SignedComputationOutputs<InitPoolBalanceOutput>,
+    #[arcium_callback(encrypted_ix = "init_pool_balance_v2")]
+    pub fn init_pool_balance_v2_callback(
+        ctx: Context<InitPoolBalanceV2Callback>,
+        output: SignedComputationOutputs<InitPoolBalanceV2Output>,
     ) -> Result<()> {
         match output.verify_output(
             &ctx.accounts.cluster_account,
             &ctx.accounts.computation_account,
         ) {
-            Ok(InitPoolBalanceOutput { field_0 }) => {
+            Ok(InitPoolBalanceV2Output { field_0 }) => {
                 require!(
                     field_0.ciphertexts.len() == 1 + NULLIFIER_REGISTRY_WORDS,
                     ErrorCode::InvalidNullifierRegistryOutput,
@@ -393,7 +393,7 @@ pub mod lowkie_pool {
             ctx.accounts,
             computation_offset,
             args,
-            vec![DepositToPoolCallback::callback_ix(
+            vec![DepositToPoolV2Callback::callback_ix(
                 computation_offset,
                 &ctx.accounts.mxe_account,
                 &[
@@ -411,16 +411,16 @@ pub mod lowkie_pool {
         Ok(())
     }
 
-    #[arcium_callback(encrypted_ix = "deposit_to_pool")]
-    pub fn deposit_to_pool_callback(
-        ctx: Context<DepositToPoolCallback>,
-        output: SignedComputationOutputs<DepositToPoolOutput>,
+    #[arcium_callback(encrypted_ix = "deposit_to_pool_v2")]
+    pub fn deposit_to_pool_v2_callback(
+        ctx: Context<DepositToPoolV2Callback>,
+        output: SignedComputationOutputs<DepositToPoolV2Output>,
     ) -> Result<()> {
         match output.verify_output(
             &ctx.accounts.cluster_account,
             &ctx.accounts.computation_account,
         ) {
-            Ok(DepositToPoolOutput { field_0 }) => {
+            Ok(DepositToPoolV2Output { field_0 }) => {
                 if field_0.ciphertexts.len() != 4 {
                     ctx.accounts.note_registry.status = NoteStatus::Failed;
                     emit!(DepositFailedEvent { pool: ctx.accounts.pool_state.key() });
@@ -572,7 +572,7 @@ pub mod lowkie_pool {
             ctx.accounts,
             computation_offset,
             args,
-            vec![WithdrawFromPoolCallback::callback_ix(
+            vec![WithdrawFromPoolV2Callback::callback_ix(
                 computation_offset,
                 &ctx.accounts.mxe_account,
                 &[
@@ -594,16 +594,16 @@ pub mod lowkie_pool {
         Ok(())
     }
 
-    #[arcium_callback(encrypted_ix = "withdraw_from_pool")]
-    pub fn withdraw_from_pool_callback(
-        ctx: Context<WithdrawFromPoolCallback>,
-        output: SignedComputationOutputs<WithdrawFromPoolOutput>,
+    #[arcium_callback(encrypted_ix = "withdraw_from_pool_v2")]
+    pub fn withdraw_from_pool_v2_callback(
+        ctx: Context<WithdrawFromPoolV2Callback>,
+        output: SignedComputationOutputs<WithdrawFromPoolV2Output>,
     ) -> Result<()> {
         match output.verify_output(
             &ctx.accounts.cluster_account,
             &ctx.accounts.computation_account,
         ) {
-            Ok(WithdrawFromPoolOutput { field_0 }) => {
+            Ok(WithdrawFromPoolV2Output { field_0 }) => {
                 let encrypted_output = field_0.field_0;
                 let status_code = field_0.field_1;
 
@@ -767,7 +767,7 @@ pub mod lowkie_pool {
             ctx.accounts,
             computation_offset,
             args,
-            vec![CompactRegistryCallback::callback_ix(
+            vec![CompactRegistryV2Callback::callback_ix(
                 computation_offset,
                 &ctx.accounts.mxe_account,
                 &[
@@ -785,16 +785,16 @@ pub mod lowkie_pool {
         Ok(())
     }
 
-    #[arcium_callback(encrypted_ix = "compact_registry")]
-    pub fn compact_registry_callback(
-        ctx: Context<CompactRegistryCallback>,
-        output: SignedComputationOutputs<CompactRegistryOutput>,
+    #[arcium_callback(encrypted_ix = "compact_registry_v2")]
+    pub fn compact_registry_v2_callback(
+        ctx: Context<CompactRegistryV2Callback>,
+        output: SignedComputationOutputs<CompactRegistryV2Output>,
     ) -> Result<()> {
         match output.verify_output(
             &ctx.accounts.cluster_account,
             &ctx.accounts.computation_account,
         ) {
-            Ok(CompactRegistryOutput { field_0 }) => {
+            Ok(CompactRegistryV2Output { field_0 }) => {
                 let encrypted_output = field_0;
 
                 require!(
@@ -882,7 +882,7 @@ pub struct CloseUninitializedPool<'info> {
     pub nullifier_registry: Box<Account<'info, NullifierRegistryState>>,
 }
 
-#[init_computation_definition_accounts("init_pool_balance", payer)]
+#[init_computation_definition_accounts("init_pool_balance_v2", payer)]
 #[derive(Accounts)]
 pub struct InitInitPoolCompDef<'info> {
     #[account(mut)] pub payer: Signer<'info>,
@@ -903,7 +903,7 @@ pub struct InitInitPoolCompDef<'info> {
     pub system_program:  Program<'info, System>,
 }
 
-#[init_computation_definition_accounts("deposit_to_pool", payer)]
+#[init_computation_definition_accounts("deposit_to_pool_v2", payer)]
 #[derive(Accounts)]
 pub struct InitDepositCompDef<'info> {
     #[account(mut)] pub payer: Signer<'info>,
@@ -924,7 +924,7 @@ pub struct InitDepositCompDef<'info> {
     pub system_program:  Program<'info, System>,
 }
 
-#[init_computation_definition_accounts("withdraw_from_pool", payer)]
+#[init_computation_definition_accounts("withdraw_from_pool_v2", payer)]
 #[derive(Accounts)]
 pub struct InitWithdrawCompDef<'info> {
     #[account(mut)] pub payer: Signer<'info>,
@@ -945,7 +945,7 @@ pub struct InitWithdrawCompDef<'info> {
     pub system_program:  Program<'info, System>,
 }
 
-#[queue_computation_accounts("init_pool_balance", payer)]
+#[queue_computation_accounts("init_pool_balance_v2", payer)]
 #[derive(Accounts)]
 #[instruction(computation_offset: u64, denomination_lamports: u64)]
 pub struct InitPool<'info> {
@@ -1002,9 +1002,9 @@ pub struct InitPool<'info> {
     pub arcium_program:  Program<'info, Arcium>,
 }
 
-#[callback_accounts("init_pool_balance")]
+#[callback_accounts("init_pool_balance_v2")]
 #[derive(Accounts)]
-pub struct InitPoolBalanceCallback<'info> {
+pub struct InitPoolBalanceV2Callback<'info> {
     pub arcium_program: Program<'info, Arcium>,
     #[account(address = derive_comp_def_pda!(COMP_DEF_OFFSET_INIT_POOL))]
     pub comp_def_account: Account<'info, ComputationDefinitionAccount>,
@@ -1031,7 +1031,7 @@ pub struct InitPoolBalanceCallback<'info> {
     pub nullifier_registry: Box<Account<'info, NullifierRegistryState>>,
 }
 
-#[queue_computation_accounts("deposit_to_pool", sender)]
+#[queue_computation_accounts("deposit_to_pool_v2", sender)]
 #[derive(Accounts)]
 #[instruction(
     computation_offset: u64, transfer_ciphertext: [u8;32],
@@ -1090,9 +1090,9 @@ pub struct Deposit<'info> {
     pub arcium_program:  Program<'info, Arcium>,
 }
 
-#[callback_accounts("deposit_to_pool")]
+#[callback_accounts("deposit_to_pool_v2")]
 #[derive(Accounts)]
-pub struct DepositToPoolCallback<'info> {
+pub struct DepositToPoolV2Callback<'info> {
     pub arcium_program: Program<'info, Arcium>,
     #[account(address = derive_comp_def_pda!(COMP_DEF_OFFSET_DEPOSIT))]
     pub comp_def_account: Account<'info, ComputationDefinitionAccount>,
@@ -1119,7 +1119,7 @@ pub struct DepositToPoolCallback<'info> {
 /// Withdraw accounts — note that `amount_lamports` is deliberately absent from
 /// instruction args. The transfer amount is read from `NoteAccount.lamports_for_transfer`
 /// (set during deposit) to avoid leaking it in the withdraw transaction data.
-#[queue_computation_accounts("withdraw_from_pool", relayer)]
+#[queue_computation_accounts("withdraw_from_pool_v2", relayer)]
 #[derive(Accounts)]
 #[instruction(computation_offset: u64)]
 pub struct Withdraw<'info> {
@@ -1179,9 +1179,9 @@ pub struct Withdraw<'info> {
     pub arcium_program:  Program<'info, Arcium>,
 }
 
-#[callback_accounts("withdraw_from_pool")]
+#[callback_accounts("withdraw_from_pool_v2")]
 #[derive(Accounts)]
-pub struct WithdrawFromPoolCallback<'info> {
+pub struct WithdrawFromPoolV2Callback<'info> {
     pub arcium_program: Program<'info, Arcium>,
     #[account(address = derive_comp_def_pda!(COMP_DEF_OFFSET_WITHDRAW))]
     pub comp_def_account: Account<'info, ComputationDefinitionAccount>,
@@ -1278,7 +1278,7 @@ pub struct RefundFailedDeposit<'info> {
     pub vault: Box<Account<'info, VaultAccount>>,
 }
 
-#[init_computation_definition_accounts("compact_registry", payer)]
+#[init_computation_definition_accounts("compact_registry_v2", payer)]
 #[derive(Accounts)]
 pub struct InitCompactCompDef<'info> {
     #[account(mut)] pub payer: Signer<'info>,
@@ -1299,7 +1299,7 @@ pub struct InitCompactCompDef<'info> {
     pub system_program:  Program<'info, System>,
 }
 
-#[queue_computation_accounts("compact_registry", relayer)]
+#[queue_computation_accounts("compact_registry_v2", relayer)]
 #[derive(Accounts)]
 #[instruction(computation_offset: u64, denomination_lamports: u64)]
 pub struct CompactRegistry<'info> {
@@ -1343,9 +1343,9 @@ pub struct CompactRegistry<'info> {
     pub arcium_program:  Program<'info, Arcium>,
 }
 
-#[callback_accounts("compact_registry")]
+#[callback_accounts("compact_registry_v2")]
 #[derive(Accounts)]
-pub struct CompactRegistryCallback<'info> {
+pub struct CompactRegistryV2Callback<'info> {
     pub arcium_program: Program<'info, Arcium>,
     #[account(address = derive_comp_def_pda!(COMP_DEF_OFFSET_COMPACT))]
     pub comp_def_account: Account<'info, ComputationDefinitionAccount>,

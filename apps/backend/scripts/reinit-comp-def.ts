@@ -20,6 +20,7 @@ import path from "node:path";
 import dotenv from "dotenv";
 import {
   deriveProtocolConfigPda,
+  resolveCompDefCircuitName,
 } from "../src/core/arciumAccounts";
 import {
   loadLowkieProgramContext,
@@ -35,11 +36,14 @@ const COMP_DEFS: Record<string, string> = {
 };
 
 function compDefOffset(name: string): number {
-  return Buffer.from(getCompDefAccOffset(name)).readUInt32LE();
+  return Buffer.from(getCompDefAccOffset(resolveCompDefCircuitName(name))).readUInt32LE();
 }
 
 function loadCircuitHash(compDefName: string): number[] {
-  const hashPath = path.resolve("build", `${compDefName}.hash`);
+  const hashPath = path.resolve(
+    "build",
+    `${resolveCompDefCircuitName(compDefName)}.hash`,
+  );
   const raw = JSON.parse(fs.readFileSync(hashPath, "utf8")) as unknown;
   if (!Array.isArray(raw) || raw.length !== 32) {
     throw new Error(`Invalid circuit hash at ${hashPath}`);
